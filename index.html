@@ -45,6 +45,7 @@ dialog{background:var(--paper);color:var(--ink);border:1px solid var(--line);wid
 .cal .has{background:var(--mark)}
 .hit{display:block;width:100%;text-align:left;margin-bottom:8px}
 #msg{font-size:13px;color:var(--mute);min-height:20px}
+.multi>.size,.multi>.rot{display:none!important}.guide,.marquee{position:absolute;pointer-events:none;z-index:2147483647}.guide{background:#e0457b}.marquee{border:2px dashed var(--ink);background:#6691ff22}
 </style>
 <header><h1>좌표 일기장</h1><button data-v="write">쓰기</button><button data-v="cal">달력</button><button data-v="tag">태그</button><button id="export">백업 저장</button><label class="file">백업 불러오기<input type="file" id="import" accept=".json"></label></header>
 <main>
@@ -56,21 +57,21 @@ dialog{background:var(--paper);color:var(--ink);border:1px solid var(--line);wid
 <input id="url" placeholder="링크 붙여넣기" style="flex:1;min-width:150px"><button id="addLink" disabled>링크 추가</button></div>
 <div class="bar" id="props" hidden><label>X <input type="number" data-k="x"></label><label>Y <input type="number" data-k="y"></label><label>너비 <input type="number" data-k="w"></label><label>높이 <input type="number" data-k="h"></label><label>회전° <input type="number" data-k="r"></label>
 <button id="front">맨 앞으로</button><button id="back">맨 뒤로</button><label class="file" id="thumbBtn">썸네일 넣기<input type="file" id="thumb" accept="image/*"></label><button id="adjust">사진·영상 조정</button><button id="del">삭제</button></div>
-<div class="bar"><label><input type="checkbox" id="snap"> 문단 간격 맞춤</label><label>간격 <input type="number" id="gap" min="0" max="200" style="width:70px"></label></div>
+<div class="bar"><label><input type="checkbox" id="snap"> 정렬</label><button id="multi" aria-pressed="false">여러 개 선택</button></div>
 <div id="paper"><div id="canvas"></div></div>
 </section>
 <section id="cal" hidden></section><section id="tag" hidden></section>
 </main>
 <dialog id="ed"><div id="stage"></div>
 <div class="bar"><label>자르기 비율 <select id="ratio"><option value="0">자유</option><option value="o">원본</option><option value="1">1:1</option><option value="1.3333">4:3</option><option value="0.75">3:4</option><option value="1.7778">16:9</option></select></label>
-<label>크기 <input type="range" id="size"></label><label>세로 늘이기 <input type="range" id="stretch" min="50" max="200"></label><label id="lockL"><input type="checkbox" id="lock"> 손잡이 조절 때 비율 고정</label></div>
+<label>크기 <input type="range" id="size"></label><label id="lockL"><input type="checkbox" id="lock"> 손잡이 조절 때 비율 고정</label></div>
 <button id="ok">적용</button> <button id="reset">원래대로</button> <button id="cancel">취소</button></dialog>
 <script>
 const $=s=>document.querySelector(s),canvas=$('#canvas');
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 const say=t=>$('#msg').textContent=t;
-let db,col,cfg={on:false,gap:20},all=new Map(),nodes=new Map(),sel=null,date=iso(new Date()),view='write',month,tag,drag=false,range=null;
+let db,col,cfg={on:false},group=new Set(),all=new Map(),nodes=new Map(),sel=null,date=iso(new Date()),view='write',month,tag,drag=false,range=null;
 const timers={},chain={},busy={};
 const urls={},blobs={},src=id=>urls[id]||'';
 const tx=(st,op,arg)=>new Promise((ok,no)=>{const t=db.transaction(st,'readwrite'),r=t.objectStore(st)[op](arg);t.oncomplete=()=>ok(r.result);t.onabort=t.onerror=()=>no(t.error)});
@@ -79,14 +80,7 @@ const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 const full={l:0,t:0,w:1,h:1};
 try{Object.assign(cfg,JSON.parse(localStorage.diaryCfg))}catch{}
 function frame(m,c=full){Object.assign(m.style,{width:100/c.w+'%',height:100/c.h+'%',left:-c.l/c.w*100+'%',top:-c.t/c.h*100+'%'});return el('span',{className:'crop'},m)}
-function ys(){
-  const m=new Map();if(!cfg.on)return m;let top;
-  for(const i of list().filter(i=>i.type=='text').sort((a,b)=>a.y-b.y)){
-    const a=i.r*Math.PI/180,bb=Math.abs(i.w*Math.sin(a))+Math.abs(i.h*Math.cos(a));
-    top??=i.y+i.h/2-bb/2;m.set(i.id,Math.round(top+bb/2-i.h/2));top+=bb+cfg.gap;
-  }
-  return m;
-}
+
 const list=()=>[...all.values()].filter(i=>i.date===date);
 const textOf=i=>i.type=='text'?i.parts.map(p=>p.t??'[사진]').join(''):i.title||i.name||'';
 
@@ -98,10 +92,13 @@ function flush(id){if(!timers[id])return;clearTimeout(timers[id]);delete timers[
 function save(i){say('저장 중…');clearTimeout(timers[i.id]);timers[i.id]=setTimeout(flush,600,i.id)}
 addEventListener('visibilitychange',()=>Object.keys(timers).forEach(flush));
 
-function fit(){const s=Math.min(1,$('#paper').clientWidth/800),Y=ys(),h=Math.max(1000,...list().map(i=>(Y.get(i.id)??i.y)+i.h+200));canvas.style.height=h+'px';canvas.style.transform=`scale(${s})`;$('#paper').style.height=h*s+2+'px';return s}
+function fit(){const s=Math.min(1,$('#paper').clientWidth/800),h=Math.max(1000,...list().map(i=>i.y+i.h+200));canvas.style.height=h+'px';canvas.style.transform=`scale(${s})`;$('#paper').style.height=h*s+2+'px';return s}
 addEventListener('resize',()=>view=='write'&&fit());
 function place(n,i,y=i.y){Object.assign(n.style,{left:i.x+'px',top:y+'px',width:i.w+'px',height:i.h+'px',transform:`rotate(${i.r}deg)`,zIndex:i.z})}
+function mark(){for(const [id,n] of nodes){n.classList.toggle('sel',group.has(id));n.classList.toggle('multi',group.has(id))}$('#props').hidden=true}
 function select(i){
+  if(i&&group.has(i.id))return;
+  group.clear();for(const n of nodes.values())n.classList.remove('multi');
   sel=i?i.id:null;$('#props').hidden=!i;
   for(const [id,n] of nodes)n.classList.toggle('sel',id===sel);
   if(i){for(const f of document.querySelectorAll('[data-k]'))if(f!==document.activeElement)f.value=i[f.dataset.k];$('#thumbBtn').hidden=i.type!='link';$('#adjust').hidden=i.type!='image'&&i.type!='video'}
@@ -152,47 +149,87 @@ function build(i){
   n.addEventListener('pointerdown',()=>select(all.get(i.id)));n.addEventListener('focusin',()=>select(all.get(i.id)));
   for(const h of [grip,size,rot])h.onpointerdown=e=>{
     e.preventDefault();h.setPointerCapture(e.pointerId);drag=true;
-    const o=all.get(i.id),shown=ys().get(o.id),b={...o},s=fit(),a=b.r*Math.PI/180,c=Math.cos(a),q=Math.sin(a),box=n.getBoundingClientRect(),cx=box.x+box.width/2,cy=box.y+box.height/2;
+    const o=all.get(i.id),b={...o},s=fit(),a=b.r*Math.PI/180,c=Math.cos(a),q=Math.sin(a),box=n.getBoundingClientRect(),cx=box.x+box.width/2,cy=box.y+box.height/2;
     const ang=m=>Math.atan2(m.clientY-cy,m.clientX-cx)*180/Math.PI,start=ang(e);
+    const moving=h===grip&&group.has(o.id)?[...group].map(id=>all.get(id)).filter(Boolean):[o],from=moving.map(t=>({x:t.x,y:t.y}));
     h.onpointermove=m=>{
-      const dx=(m.clientX-e.clientX)/s,dy=(m.clientY-e.clientY)/s;
-      if(h===grip){o.x=Math.round(Math.max(-b.w/2,Math.min(800-b.w/2,b.x+dx)));o.y=Math.round(Math.max(0,(shown??b.y)+dy))}
-      else if(h===rot){let r=b.r+ang(m)-start;if(m.shiftKey)r=Math.round(r/15)*15;o.r=((Math.round(r)%360)+360)%360}
+      let dx=(m.clientX-e.clientX)/s,dy=(m.clientY-e.clientY)/s;
+      if(h===grip){
+        dx=Math.max(Math.max(...moving.map((t,k)=>-t.w/2-from[k].x)),Math.min(Math.min(...moving.map((t,k)=>800-t.w/2-from[k].x)),dx));
+        dy=Math.max(-Math.min(...from.map(f=>f.y)),dy);
+        clearGuides();
+        if(cfg.on){const [gx,gy]=align({...o,x:b.x+dx,y:b.y+dy},moving);dx+=gx;dy+=gy}
+        moving.forEach((t,k)=>{t.x=Math.round(from[k].x+dx);t.y=Math.round(from[k].y+dy);const el=nodes.get(t.id);if(el)place(el,t)});
+        if(moving.length==1)select(o);
+        return;
+      }
+      if(h===rot){let r=b.r+ang(m)-start;if(m.shiftKey)r=Math.round(r/15)*15;o.r=((Math.round(r)%360)+360)%360}
       else{
         o.w=Math.round(Math.max(80,b.w+dx*c+dy*q));o.h=Math.round(Math.max(60,b.h-dx*q+dy*c));
         if(o.lock)o.h=Math.round(o.w*b.h/b.w);
         const gw=(o.w-b.w)/2,gh=(o.h-b.h)/2;
         o.x=Math.round(b.x+gw*c-gh*q-gw);o.y=Math.round(b.y+gw*q+gh*c-gh);
       }
-      place(n,o,h===grip?o.y:shown??o.y);select(o);
+      place(n,o);select(o);
     };
-    h.onpointerup=h.onpointercancel=()=>{h.onpointermove=null;drag=false;if(shown!=null&&h===grip&&o.y!==b.y)reorder(o,b.y);save(o);render()};
+    h.onpointerup=h.onpointercancel=()=>{h.onpointermove=null;drag=false;clearGuides();moving.forEach(save);render()};
   };
   return n;
 }
 const key=i=>JSON.stringify([i.parts,i.asset,i.thumb,i.title,i.tags,i.c]);
 function render(){
   if(view=='cal')return calendar();if(view=='tag')return tags();
-  const Y=ys(),items=list(),ids=new Set(items.map(i=>i.id));
+  const items=list(),ids=new Set(items.map(i=>i.id));
   for(const [id,n] of nodes)if(!ids.has(id)){n.remove();nodes.delete(id)}
   for(const i of items){
     let n=nodes.get(i.id);
     if(n&&n.key!==key(i)&&!n.contains(document.activeElement)&&!busy[i.id]&&!timers[i.id]){n.remove();n=null}
     if(!n){n=build(i);n.key=key(i);nodes.set(i.id,n);canvas.append(n)}
-    place(n,i,Y.get(i.id)??i.y);
+    place(n,i);
   }
-  fit();select(cur()?.date===date?cur():null);
+  fit();if(group.size)mark();else select(cur()?.date===date?cur():null);
 }
-canvas.onpointerdown=e=>{if(e.target===canvas)select(null)};
+let picking=false;
+$('#multi').onclick=e=>{picking=!picking;e.target.classList.toggle('on',picking);e.target.setAttribute('aria-pressed',picking);canvas.style.touchAction=picking?'none':'';if(!picking)select(null)};
+canvas.onpointerdown=e=>{
+  if(e.target!==canvas)return;
+  document.activeElement?.blur();select(null);
+  if(e.pointerType!='mouse'&&!picking)return;
+  e.preventDefault();canvas.setPointerCapture(e.pointerId);
+  const r=canvas.getBoundingClientRect(),s=r.width/800,x=(e.clientX-r.left)/s,y=(e.clientY-r.top)/s,m=el('div',{className:'marquee'});
+  canvas.append(m);
+  canvas.onpointermove=ev=>{
+    const nx=(ev.clientX-r.left)/s,ny=(ev.clientY-r.top)/s,L=Math.min(x,nx),T=Math.min(y,ny),R=Math.max(x,nx),B=Math.max(y,ny);
+    Object.assign(m.style,{left:L+'px',top:T+'px',width:R-L+'px',height:B-T+'px'});
+    group.clear();for(const i of list()){const [h,v]=bounds(i);if(h[0]<R&&h[2]>L&&v[0]<B&&v[2]>T)group.add(i.id)}
+    sel=null;mark();
+  };
+  canvas.onpointerup=canvas.onpointercancel=()=>{canvas.onpointermove=null;m.remove()};
+};
 
-function reorder(o,old){
-  const texts=list().filter(i=>i.type=='text'),slots=texts.map(i=>i===o?old:i.y).sort((a,b)=>a-b),dropped=o.y;
-  o.y=old;const Y=ys();o.y=dropped;let prev=-1;
-  texts.sort((a,b)=>(a===o?dropped:Y.get(a.id))-(b===o?dropped:Y.get(b.id))).forEach((t,k)=>{t.y=prev=Math.max(slots[k],prev+1);save(t)});
+function bounds(i){
+  const a=i.r*Math.PI/180,w=Math.abs(i.w*Math.cos(a))+Math.abs(i.h*Math.sin(a)),h=Math.abs(i.w*Math.sin(a))+Math.abs(i.h*Math.cos(a)),x=i.x+i.w/2,y=i.y+i.h/2;
+  return [[x-w/2,x,x+w/2],[y-h/2,y,y+h/2]];
+}
+const clearGuides=()=>canvas.querySelectorAll('.guide').forEach(g=>g.remove());
+function align(o,moving){
+  const others=list().filter(t=>!moving.some(m=>m.id===t.id)),mine=bounds(o);
+  return [0,1].map(axis=>{
+    let best=null;
+    for(const t of others)for(const line of bounds(t)[axis])for(const p of mine[axis])if(Math.abs(line-p)<=8&&(!best||Math.abs(line-p)<Math.abs(best.d)))best={d:line-p,line};
+    if(!best)return 0;
+    const g=el('div',{className:'guide'});
+    Object.assign(g.style,axis?{left:0,width:'800px',top:best.line+'px',height:'2px'}:{top:0,height:canvas.style.height,left:best.line+'px',width:'2px'});
+    canvas.append(g);return best.d;
+  });
 }
 function add(o,d=date){
   const n=list().length,i={id:uid(),date:d,x:40+n%8*20,y:60+n%8*20,w:360,h:220,r:0,z:Date.now(),tags:[],...o};
-  if(cfg.on&&i.type=='text')i.y=Math.max(0,...list().map(t=>t.y))+1;
+  const texts=list().filter(t=>t.type=='text').sort((a,b)=>a.id<b.id?-1:1),prev=texts.at(-1);
+  if(cfg.on&&i.type=='text'&&prev){
+    Object.assign(i,{w:prev.w,h:prev.h,y:prev.y,x:prev.x+prev.w+20});
+    if(i.x+i.w>800){const row=texts.filter(t=>Math.abs(t.y-prev.y)<2);i.x=Math.min(...row.map(t=>t.x));i.y=Math.max(...row.map(t=>t.y+t.h))+40}
+  }
   all.set(i.id,i);save(i);sel=i.id;render();return i;
 }
 async function upload(f){
@@ -232,8 +269,8 @@ $('#del').onclick=e=>{
   if(armed!==id){armed=id;b.textContent='한 번 더 누르면 삭제';setTimeout(()=>{armed=null;b.textContent='삭제'},3000);return}
   clearTimeout(timers[id]);delete timers[id];all.delete(id);write(id,()=>col.doc(id).delete());b.textContent='삭제';armed=null;select(null);render();
 };
-function go(d,id){date=d;sel=id||null;$('#date').value=d;show('write')}
-$('#date').onchange=e=>e.target.value&&go(e.target.value);
+function go(d,id){group.clear();date=d;sel=id||null;$('#date').value=d;show('write')}
+$('#date').onchange=e=>{group.clear();e.target.value&&go(e.target.value)};
 function calendar(){
   const [y,m]=month.split('-').map(Number),step=n=>{month=iso(new Date(y,m-1+n,1)).slice(0,7);calendar()};
   const grid=el('div',{className:'cal'},...[...'일월화수목금토'].map(t=>el('div',{textContent:t})));
@@ -269,7 +306,7 @@ function edit(id,video,c,[val,min,max],lock,done){
   const nat=()=>(m.videoWidth||m.naturalWidth)/(m.videoHeight||m.naturalHeight);
   const fix=()=>{const v=$('#ratio').value,c=E.c,r=v=='o'?nat():+v;if(r){c.h=c.w*nat()/r;if(c.h>1-c.t){c.h=1-c.t;c.w=c.h*r/nat()}}draw()};
   E.fix=fix;E.draw=draw;E.nat=nat;m.src=src(id);$('#stage').replaceChildren(m,box);
-  $('#ratio').value='0';Object.assign($('#size'),{min,max});$('#size').value=val;$('#stretch').value=100;
+  $('#ratio').value='0';Object.assign($('#size'),{min,max});$('#size').value=val;
   $('#lock').checked=!!lock;$('#lockL').hidden=max==100;draw();
   box.onpointerdown=e=>{
     e.preventDefault();box.setPointerCapture(e.pointerId);const b={...E.c},r=$('#stage').getBoundingClientRect(),sizing=e.target===grow;
@@ -283,12 +320,12 @@ function edit(id,video,c,[val,min,max],lock,done){
   $('#ed').showModal();
 }
 $('#ratio').onchange=()=>E.fix();
-$('#reset').onclick=()=>{E.c={...full};$('#ratio').value='0';$('#stretch').value=100;E.draw()};
+$('#reset').onclick=()=>{E.c={...full};$('#ratio').value='0';E.draw()};
 $('#cancel').onclick=()=>$('#ed').close();
-$('#ok').onclick=()=>{const n=E.nat();if(!n)return;$('#ed').close();E.done({c:E.c,ar:n*E.c.w/E.c.h*100/$('#stretch').value,size:+$('#size').value,lock:$('#lock').checked})};
+$('#ok').onclick=()=>{const n=E.nat();if(!n)return;$('#ed').close();E.done({c:E.c,ar:n*E.c.w/E.c.h,size:+$('#size').value,lock:$('#lock').checked})};
 $('#adjust').onclick=()=>{const i=cur();edit(i.asset,i.type=='video',i.c,[i.w,80,800],i.lock,r=>{Object.assign(i,{c:r.c,w:r.size,h:Math.round(r.size/r.ar),lock:r.lock});save(i);nodes.get(i.id)?.remove();nodes.delete(i.id);render()})};
-$('#snap').checked=cfg.on;$('#gap').value=cfg.gap;
-$('#snap').onchange=$('#gap').onchange=()=>{cfg={on:$('#snap').checked,gap:Math.max(0,+$('#gap').value||0)};try{localStorage.diaryCfg=JSON.stringify(cfg)}catch{}render()};
+$('#snap').checked=cfg.on;
+$('#snap').onchange=()=>{cfg={on:$('#snap').checked};try{localStorage.diaryCfg=JSON.stringify(cfg)}catch{}render()};
 
 const toData=b=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=no;r.readAsDataURL(b)});
 $('#export').onclick=async()=>{
